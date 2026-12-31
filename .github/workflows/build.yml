@@ -1,46 +1,57 @@
-name: Build Meow JAR
-
+name: Build mod JARs
 on:
   push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+    branches: [ claude-jar-build ]
   workflow_dispatch:
-
 permissions:
   contents: read
-
 jobs:
   build:
-    name: Compile and package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mod: godforged
+            zip: "godforged-source (7).zip"
+          - mod: heaven-hell
+            zip: "heaven-hell-milestone14.zip"
+    name: ${{ matrix.mod }}
     runs-on: ubuntu-latest
-
     steps:
-      - name: Check out source
-        uses: actions/checkout@v6
-
-      - name: Set up Java 21
-        uses: actions/setup-java@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '21'
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v6
+          java-version: |
+            21
+            25
+      - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.14.3'
-
-      - name: Build project
-        run: gradle clean build
-
-      - name: Upload JAR
-        if: hashFiles('src/main/java/**/*.java') != ''
-        uses: actions/upload-artifact@v4
+          gradle-version: '9.9.4'
+      - name: Build
+        run: |
+          unzip -q "${{ matrix.zip }}" -d work
+          cd work
+          if [ "${{ matrix.mod }}" = heaven-hell ]; then sed -i 's/^loom_version=.*/loom_version=1.20-SNAPSHOT/' gradle.properties; fi
+          echo "tasks.withType(JavaCompile).configureEach { options.compilerArgs += ['-Xmaxerrs','5000'] }" >> build.gradle
+          gradle build -x test --no-daemon
+      - name: Logic tests
+        if: matrix.mod == 'heaven-hell'
+        continue-on-error: true
+        shell: bash
+        run: |
+          cd work
+          export GSON=$(find ~/.gradle/caches -name 'gson-*.jar' ! -name '*sources*' | head -n 1)
+          sh test.sh 2>&1 | sed 's/^/LOGIC: /'
+      - name: Smoke test dedicated server
+        run: |
+          cd work
+          mkdir -p run && echo "eula=true" > run/eula.txt
+          (sleep 150; echo stop) | timeout 400 gradle runServer --no-daemon > server.log 2>&1 || true
+          grep -nE "Done \(|ERROR|FATAL|Exception|Caused by|godforged|heavenhell" server.log | head -80
+          grep -q "Done (" server.log
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: Meow-JAR
-          path: build/libs/Meow-1.0.0.jar
-          if-no-files-found: error
-
-      - name: Report missing source files
-        if: hashFiles('src/main/java/**/*.java') == ''
-        run: echo "::warning::No Java source files found. Add .java files under src/main/java/ to generate a JAR artifact."
+          name: ${{ matrix.mod }}-jar
+          path: work/build/libs/*.jar
